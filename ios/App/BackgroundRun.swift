@@ -1,20 +1,25 @@
 import BackgroundTasks
-import Foundation
+import UIKit
 
 /// Keeps a run going when the user leaves the app, with the system's progress UI and Stop button
-/// (iOS 26 continued-processing tasks). Older systems simply pause the run in the background.
+/// (iOS 26 continued-processing tasks). Older systems get the usual short background time, then pause the run.
 @MainActor
 final class BackgroundRun {
     static let shared = BackgroundRun()
-    private static let prefix = "com.agentone.app.run"
+    private static let prefix = "com.agent1ai.app.run"
 
     private var task: AnyObject?
+    private var legacy: UIBackgroundTaskIdentifier = .invalid
     private var onExpire: (() -> Void)?
     private var registered = false
 
     /// Ask the system to keep this run alive. `stop` is called when the user or the system ends it.
     func begin(title: String, stop: @escaping @MainActor () -> Void) {
-        guard #available(iOS 26.0, *) else { return }
+        guard #available(iOS 26.0, *) else {
+            endLegacy()
+            legacy = UIApplication.shared.beginBackgroundTask(withName: "Agent One run") { BackgroundRun.shared.endLegacy() }
+            return
+        }
         onExpire = stop
         let identifier = "\(Self.prefix).\(UUID().uuidString)"
         if !registered {
@@ -36,10 +41,17 @@ final class BackgroundRun {
     }
 
     func end(success: Bool) {
+        endLegacy()
         guard #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask else { return }
         task.setTaskCompleted(success: success)
         self.task = nil
         onExpire = nil
+    }
+
+    private func endLegacy() {
+        guard legacy != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(legacy)
+        legacy = .invalid
     }
 
     @available(iOS 26.0, *)

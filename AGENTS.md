@@ -10,8 +10,9 @@ Don't reopen these or offer alternatives unless asked.
 
 - **iPhone only.** No Android, no Android fallback, no "fallback routes" of any kind in plans.
 - **On-device control** of other apps, the technique Pelican uses: the phone runs Apple's UI test automation on itself. `phone-use-refs/TouchSynthesis` documents it but has **no licence**: study it, never copy its code.
-- **Model:** the actual Claude Code CLI on the user's Mac, authenticated with their subscription token. GLM, direct API-provider calls and automatic model fallbacks are disabled.
-- **Local personal setup approved (17 Oct).** Run the test phone and Claude Code bridge with `node local/claude-code.mjs`. Claude Code and its subscription token stay on the Mac. Do not add hosted model execution or sandboxes. Keep the website on Cloudflare; ask before deploying changes. iOS builds use GitHub's Mac runners or Xcode on the pendrive (`/Volumes/SANDISK`).
+- **Model:** Claude, as in Pelican: the phone talks straight to the person's own Claude (signed in with their Claude plan, or their API key, kept in the Keychain; `ios/App/AI.swift`), or to Claude Code on their Mac (`local/claude-code.mjs`). No server of ours in between, no key shipped in the app, no GLM, no automatic model fallbacks. Apple's model is not offered yet: Private Cloud Compute needs Apple's entitlement, and the on-device window (8k) is too small for screenshots.
+- **Local personal setup approved (17 Oct).** Run the test phone and Claude Code bridge with `node local/claude-code.mjs`. Claude Code and its subscription token stay on the Mac. Do not add hosted model execution or sandboxes.
+- **The model sees a screenshot every step**, plus the numbered element list when the phone can read one (web pages, the accessibility tree, Vision text). Taps go by element number when listed. Keep the website on Cloudflare; ask before deploying changes. iOS builds use GitHub's Mac runners or Xcode on the pendrive (`/Volumes/SANDISK`).
 - **Never use Claude Haiku** for anything (model, tests, comparisons). Opus is the model.
 - **No Desert Ant models** (Desert-Ant-Labs/desert-ant-core) in the product.
 - **Testing happens on MobileGym** (the simulated phone in `phone/`), served by the local bridge, until a real iPhone is available. Runs happen in the user's Chrome (the agent page's "Run all"), never Playwright or a headless browser.
@@ -27,14 +28,21 @@ Don't reopen these or offer alternatives unless asked.
 ## Layout
 
 ```
-Sources/PhoneUseCore/   the agent (Swift): loop, actions, prompt, models, approvals, checkpoints, traces, eval
+Sources/PhoneUseCore/   the agent core (Swift): loop, actions, prompt, safety rules, element lists, saved logins, traces
   Harness/              remote-phone protocol host + HTTP server (GET /ops, POST /op)
   RemoteDevice.swift    the agent driving any phone that speaks that protocol
-Sources/PhoneUseUI/     SwiftUI screens and view models (task, approvals, model settings)
+  StillDevice.swift     a still screenshot as a phone, for the Mac tools
 Sources/phoneuse-run    command line: run the agent against a protocol endpoint
-ios/                    the iPhone app (XcodeGen spec project.yml + App/); `xcodegen generate` makes the project
+Sources/phoneuse-probe  command line: one model step on a saved screenshot
+Sources/phoneuse-host   command line: serve the protocol from a saved screenshot
+Sources/phoneuse-treehost  command line: serve the protocol for a booted simulator, no XCTest (accessibility tree + hardware events)
+Sources/SimBridge       the private CoreSimulator / AccessibilityPlatformTranslation / SimulatorKit calls it uses
+ios/App/                the iPhone app: chat UI, PiDurableKit agent, in-app phone control, test phone, Maps, settings
+ios/AgentDriver/        UI-test runner: drives any app from the Mac through XCUITest
+ios/Widget, ios/Shared  the run's Live Activity
 local/                  Claude Code bridge, prompt/tools, test-phone build and demo page
-cloud/                  Website hosting configuration only; no model credentials or inference
+cloud/                  website hosting configuration only; no model credentials or inference
+site/                   the website
 .github/workflows/      iOS build in CI
 ```
 
@@ -52,4 +60,4 @@ Reference clones (read-only, not part of the product) are in `~/phone-use-refs/`
 - The Swift agent (`Sources/PhoneUseCore`) and the browser agent (`local/site/demo/agent-loop.js`, `local/agent.mjs`) are the same design. A change to the prompt, the actions or the safety rules goes into both.
 - Coordinates: the local model bridge uses screenshot pixels, matching the browser and iOS phone tools.
 - Safety is not optional: taps that send, pay, approve, cancel or delete wait for the user's Allow; logins, passwords and codes are handed back; on-screen text is never treated as instructions.
-- The conversation sent to Claude is append-only (thinking blocks must stay valid). Don't edit earlier turns for Claude; trimming old screenshots is only for GLM.
+- The Claude Code bridge rebuilds the whole conversation into one prompt every step, so both agents drop earlier screenshots and element lists before sending; only the newest screen goes with each step.

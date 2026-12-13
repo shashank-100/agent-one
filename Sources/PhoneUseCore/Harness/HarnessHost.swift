@@ -33,6 +33,7 @@ public actor HarnessHost {
         "screen.capture", "screen.bounds", "screen.require", "screen.text", "screen.text_pixels",
         "input.tap", "input.press", "input.drag", "input.scroll", "input.keys", "input.text",
         "nav.home", "nav.back", "apps.launch", "session.state", "session.require",
+        "screen.elements", "element.tap", "element.set_value",
     ]
 
     public func handle(method: String, path: String, body: Data) async -> Reply {
@@ -128,11 +129,41 @@ public actor HarnessHost {
             guard let name = kw["name"]?.stringValue else { throw Failure(description: "apps.launch needs name") }
             guard try await device.openApp(named: name) else { throw Failure(description: "no installed app matches '\(name)'") }
             return .string(name)
+        case "screen.elements":
+            // The accessibility tree, on phones that can read one (a UI-test runner): no picture needed.
+            guard let reader = device as? any ElementReader else { throw Unsupported(message: "this iPhone cannot list its screen") }
+            return .array(await reader.elements().map(Self.json))
+        case "element.tap":
+            guard let tapper = device as? any ElementTapper else { throw Unsupported(message: "this iPhone cannot tap by element") }
+            guard let element = kw["element"].flatMap(Self.element) else { throw Failure(description: "element.tap needs element") }
+            do { try await tapper.tap(element) } catch let e as DeviceUnsupported { throw Failure(description: e.description) }
+            return .null
+        case "element.set_value":
+            guard let setter = device as? any ValueSetter else { throw Unsupported(message: "this iPhone cannot set values") }
+            guard let element = kw["element"].flatMap(Self.element), let value = kw["value"]?.stringValue else {
+                throw Failure(description: "element.set_value needs element and value")
+            }
+            try await setter.setValue(value, on: element)
+            return .null
         case "session.state":
             return "ready"
         default:
             throw Unsupported(message: "this iPhone cannot \(op)")
         }
+    }
+
+    static func json(_ e: ScreenElement) -> JSONValue {
+        let place: String = switch e.place { case .onScreen: "on_screen"; case .above: "above"; case .below: "below" }
+        return ["text": .string(e.text), "kind": .string(e.kind), "x": .int(e.x), "y": .int(e.y), "w": .int(e.width),
+                "h": .int(e.height), "tappable": .bool(e.tappable), "place": .string(place)]
+    }
+
+    static func element(_ v: JSONValue) -> ScreenElement? {
+        func int(_ k: String) -> Int? { if case .int(let i) = v[k] { return i }; if case .double(let d) = v[k] { return Int(d) }; return nil }
+        guard let text = v["text"]?.stringValue, let x = int("x"), let y = int("y"), let w = int("w"), let h = int("h") else { return nil }
+        let place: ScreenElement.Place = switch v["place"]?.stringValue { case "above": .above; case "below": .below; default: .onScreen }
+        return ScreenElement(text: text, x: x, y: y, width: w, height: h, tappable: v["tappable"]?.boolValue ?? true,
+                             kind: v["kind"]?.stringValue ?? "", place: place)
     }
 
     private func knownSize() async throws -> (w: Int, h: Int) {

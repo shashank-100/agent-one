@@ -14,7 +14,8 @@ public struct LocalModelClient: ModelClient {
 
     public var coordinates: CoordinateSpace { .pixels }
 
-    /// Legacy GLM history compaction, retained for reference. The Claude Code route does not use it.
+    /// Earlier turns lose their screenshots and element lists before they go to the bridge: only the newest screen
+    /// matters, and the old ones are most of every request. The bridge turns the history into one Claude Code prompt.
     static func onlyNewestImage(_ messages: [JSONValue]) -> [JSONValue] {
         func strip(_ block: JSONValue) -> JSONValue {
             guard case .object(var b) = block else { return block }

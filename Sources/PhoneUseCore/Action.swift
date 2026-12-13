@@ -194,7 +194,6 @@ extension AgentAction {
                 "name": str("The saved login's name, as listed"),
                 "clear": ["type": "boolean", "description": "True to replace what the field holds"],
             ]),
-            tool("look", "Get a screenshot of the screen with the next turn, when the element list is not enough to decide."),
             tool("set_value", "Set a listed slider, picker wheel or text field to a value in one step, instead of dragging or typing.", [
                 "element": ["type": "integer", "description": "The control's number in the list"],
                 "value": str("For a slider: 0 to 100 (percent). For a picker wheel: the row's text exactly as shown, e.g. \"07\". For a field: the full text."),

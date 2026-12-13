@@ -1,8 +1,4 @@
 import Foundation
-#if canImport(ImageIO)
-import CoreGraphics
-import ImageIO
-#endif
 
 /// A phone reached over Phone Harness's remote-phone protocol (`GET /ops`, `POST /op`): the MobileGym
 /// bridge today, the iPhone app later. Coordinates are pixels of the phone's screenshot.
@@ -41,10 +37,10 @@ public struct RemoteDevice: DeviceController {
 
     public func screenshot() async throws -> Screenshot {
         let result = try await op("screen.capture")
-        guard let b64 = result["png_b64"]?.stringValue, let png = Data(base64Encoded: b64) else {
-            throw RemoteError(description: "the phone sent no screenshot")
-        }
-        return try Self.jpeg(fromPNG: png)
+        // The protocol carries PNG; the agent works on JPEG.
+        guard let b64 = result["png_b64"]?.stringValue, let png = Data(base64Encoded: b64),
+              let shot = Screenshot(image: png) else { throw RemoteError(description: "the phone sent no readable screenshot") }
+        return shot
     }
 
     public func tap(x: Int, y: Int) async throws { _ = try await op("input.tap", ["x": .int(x), "y": .int(y)]) }
@@ -75,21 +71,21 @@ public struct RemoteDevice: DeviceController {
             return false
         }
     }
+}
 
-    /// The agent and its fingerprinting work on JPEG; the protocol carries PNG.
-    static func jpeg(fromPNG png: Data) throws -> Screenshot {
-        #if canImport(ImageIO)
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw RemoteError(description: "unreadable screenshot") }
-        let out = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else {
-            throw RemoteError(description: "could not encode JPEG")
-        }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { throw RemoteError(description: "could not encode JPEG") }
-        return Screenshot(jpeg: out as Data, width: image.width, height: image.height)
-        #else
-        throw RemoteError(description: "no image codec on this platform")
-        #endif
+/// Phones that read their accessibility tree (a UI-test runner serving the protocol) list and tap by element.
+/// An empty list means this phone cannot read one, and the agent falls back to its screenshot path.
+extension RemoteDevice: ElementReader, ElementTapper, ValueSetter {
+    public func elements() async -> [ScreenElement] {
+        guard case .array(let items) = (try? await op("screen.elements")) ?? .null else { return [] }
+        return items.compactMap(HarnessHost.element)
+    }
+
+    public func tap(_ element: ScreenElement) async throws {
+        _ = try await op("element.tap", ["element": HarnessHost.json(element)])
+    }
+
+    public func setValue(_ value: String, on element: ScreenElement) async throws {
+        _ = try await op("element.set_value", ["element": HarnessHost.json(element), "value": .string(value)])
     }
 }

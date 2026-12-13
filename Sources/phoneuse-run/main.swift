@@ -1,6 +1,6 @@
 // Runs the agent on a real phone endpoint: the MobileGym bridge now, the iPhone app later.
 //   swift run phoneuse-run --device http://127.0.0.1:8765 --token <t> [--approve yes|no] [--steps 30] "task"
-// Model: ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN. GLM is disabled.
+// The model is Claude Code behind the local bridge (AGENTONE_BRIDGE_URL, default http://127.0.0.1:8766).
 import Foundation
 import PhoneUseCore
 
@@ -64,17 +64,6 @@ guard !o.task.isEmpty, let url = URL(string: o.device) else {
     exit(2)
 }
 let env = ProcessInfo.processInfo.environment
-/* Direct provider calls disabled; use the local Claude Code bridge.
-var clients: [any ModelClient] = []
-if let k = env["ANTHROPIC_API_KEY"], !k.isEmpty { clients.append(AnthropicClient(apiKey: { k })) }
-else if let t = env["ANTHROPIC_AUTH_TOKEN"], !t.isEmpty { clients.append(AnthropicClient(credential: { .authToken(t) })) }
-// GLM disabled.
-// if let k = env["GLM_API_KEY"], !k.isEmpty { clients.append(OpenAICompatibleClient.glm(apiKey: { k }, model: env["PHONEUSE_GLM_MODEL"] ?? "glm-5.3-flash")) }
-guard let primary = clients.first else {
-    print("Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN.")
-    exit(2)
-}
-*/
 let primary: any ModelClient = LocalModelClient(base: URL(string: env["AGENTONE_BRIDGE_URL"] ?? "http://127.0.0.1:8766")!)
 
 let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -83,7 +72,7 @@ var config = AgentConfig()
 config.maxSteps = o.steps
 config.maxCostUSD = 5
 let agent = Agent(
-    device: RemoteDevice(baseURL: url, token: o.token), model: primary, backup: nil,
+    device: RemoteDevice(baseURL: url, token: o.token), model: primary,
     user: TerminalUser(approveAll: o.approve), trace: try? FileTraceRecorder(directory: traceDir), config: config,
     onProgress: { print("step \($0.step): \($0.summary)") })
 
@@ -91,5 +80,5 @@ print("task: \(o.task)")
 let started = Date()
 let result = await agent.run(task: o.task)
 print("outcome: \(result.outcome)")
-print("steps: \(result.steps), \(Int(Date().timeIntervalSince(started)))s, tokens in \(result.usage.input) out \(result.usage.output) cached \(result.usage.cacheRead)\(result.usedBackup ? ", finished on the backup model" : "")")
+print("steps: \(result.steps), \(Int(Date().timeIntervalSince(started)))s, tokens in \(result.usage.input) out \(result.usage.output) cached \(result.usage.cacheRead)")
 print("trace: \(traceDir.path)")

@@ -24,7 +24,7 @@ tools, MCP servers, project settings, plugins, or session persistence. AgentOne
 executes the action through its existing phone controller and approval checks.
 There is no GLM, API-key, or alternate-model fallback. Errors stop the step.
 
-The iOS app's Model settings contain the bridge address. The simulator can use
+The iOS app's Settings contain the bridge address. The simulator can use
 `http://127.0.0.1:8766`. For a physical iPhone, start the bridge on your Mac's LAN
 address (for example, `AGENTONE_HOST=192.168.1.10 node local/claude-code.mjs`)
 and enter `http://192.168.1.10:8766` in the app. Restart the app after changing

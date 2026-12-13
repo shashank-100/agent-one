@@ -1,4 +1,8 @@
 import Foundation
+#if canImport(ImageIO)
+import CoreGraphics
+import ImageIO
+#endif
 
 public struct Screenshot: Sendable {
     public let jpeg: Data
@@ -10,6 +14,19 @@ public struct Screenshot: Sendable {
         self.width = width
         self.height = height
     }
+
+    #if canImport(ImageIO)
+    /// Re-encodes any image (PNG, JPEG…) as JPEG, the format the agent and its fingerprinting work on.
+    public init?(image data: Data, quality: Double = 0.8) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        self.init(jpeg: out as Data, width: image.width, height: image.height)
+    }
+    #endif
 }
 
 /// The hands and eyes on the phone. Coordinates are pixels in the space of the latest screenshot.

@@ -57,11 +57,6 @@ public enum JSONValue: Codable, Sendable, Equatable {
         default: return nil
         }
     }
-
-    public var arrayValue: [JSONValue]? {
-        if case .array(let a) = self { return a }
-        return nil
-    }
 }
 
 extension JSONValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByBooleanLiteral,

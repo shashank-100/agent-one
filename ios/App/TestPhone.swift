@@ -8,9 +8,6 @@ import WebKit
 /// the same Swift agent, real model calls through Claude Code on the Mac, real taps on the simulated phone.
 /// The phone is 360×800 CSS pixels; screenshots are 1080×2400, so 3 screenshot pixels = 1 CSS pixel.
 final class TestPhone: DeviceController, @unchecked Sendable {
-    static var base: URL {
-        URL(string: UserDefaults.standard.string(forKey: "phoneuse.bridgeURL") ?? "http://127.0.0.1:8766") ?? URL(string: "http://127.0.0.1:8766")!
-    }
     static let scale = 3.0
 
     @MainActor let webView: WKWebView
@@ -22,7 +19,7 @@ final class TestPhone: DeviceController, @unchecked Sendable {
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 360, height: 800), configuration: config)
         webView.scrollView.isScrollEnabled = false
         webView.isUserInteractionEnabled = false
-        webView.load(URLRequest(url: Self.base))
+        webView.load(URLRequest(url: Bridge.url))
     }
 
     struct PhoneError: Error, CustomStringConvertible { let description: String }
@@ -46,7 +43,7 @@ final class TestPhone: DeviceController, @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(500))
         }
         if apps.isEmpty {
-            let (data, _) = try await URLSession.shared.data(from: Self.base.appendingPathComponent("demo/apps.json"))
+            let (data, _) = try await URLSession.shared.data(from: Bridge.url.appendingPathComponent("demo/apps.json"))
             apps = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
         }
         _ = try await js("const s = __SIM__.getState(); return true")
@@ -138,19 +135,6 @@ final class TestPhone: DeviceController, @unchecked Sendable {
     func focusedFieldIsSecure() async -> Bool {
         (try? await main { try await $0.flag("return document.activeElement?.type === 'password'") }) ?? false
     }
-}
-
-/// A thing on screen the agent can name by number: its text and its box in screenshot pixels.
-struct ScreenElement: Sendable, Equatable {
-    let text: String
-    let x: Int, y: Int, width: Int, height: Int
-    let tappable: Bool
-    var center: (x: Int, y: Int) { (x + width / 2, y + height / 2) }
-}
-
-/// Phones that can list what is on screen (the test phone's page; on a device, the accessibility tree).
-protocol ElementReader: Sendable {
-    func elements() async -> [ScreenElement]
 }
 
 extension TestPhone: ElementReader {

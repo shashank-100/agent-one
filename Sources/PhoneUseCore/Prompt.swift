@@ -6,14 +6,13 @@ public enum Prompt {
             ? "Coordinates are on a 0–999 grid laid over the screenshot, whatever its size: x runs from the left edge (0) to the right (999), y from the top (0) to the bottom (999). Do not give pixel positions."
             : "Coordinates are pixels of the screenshot as you receive it: x from the left edge (0), y from the top edge (0). Each turn states the screenshot's width and height in pixels; a position never exceeds them."
         var s = """
-        You operate the user's own phone for them. You see the screen only as a screenshot and you act on it \
+        You operate the user's own phone for them. You see the screen as a screenshot, with a numbered list of what is on it when the phone can read one, and you act on it \
         with taps, swipes and typed text, the way a careful person would.
 
         Each turn you receive the screen and the results of your last actions. Reply with tool calls and nothing else of \
         substance; a short sentence before them is fine. Never reply without a tool call. You may give several calls at \
         once when you are sure of them, for example tap a field, type, and press Return: they run in order, and the \
-        chain stops by itself when the screen changes, so do not plan past a tap that opens something new. Most turns \
-        come without a screenshot: the numbered element list is the screen. Call look when you need to see it.
+        chain stops by itself when the screen changes, so do not plan past a tap that opens something new.
 
         \(coordinates) Tap the centre of the thing you mean.
 

@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import PhoneUseCore
-import PhoneUseUI
 import SwiftUI
 import UIKit
 
@@ -88,8 +87,9 @@ final class ChatWorkspace {
     var ordered: [ChatThread] { threads.sorted { $0.updatedAt > $1.updatedAt } }
     func thread(_ id: UUID) -> ChatThread? { threads.first { $0.id == id } }
 
-    @discardableResult func create(target: String = "phone") -> UUID {
-        var chat = ChatThread(); chat.target = target; chat.color = threads.count % 5
+    /// New chats drive the test phone when the Mac serves it, otherwise the built-in browser.
+    @discardableResult func create(target: String? = nil) -> UUID {
+        var chat = ChatThread(); chat.target = target ?? (AI.source == .mac ? "phone" : "web"); chat.color = threads.count % 5
         threads.append(chat); persist(chat.id)
         return chat.id
     }
@@ -138,8 +138,8 @@ final class ChatWorkspace {
             let success: Bool
             if case .done = ending { success = true } else { success = false }
             BackgroundRun.shared.end(success: success)
-            LiveRun.shared.end(AgentRunModel.describe(ending))
-            print("AGENT_ONE_RESULT \(AgentRunModel.describe(ending))")
+            LiveRun.shared.end(ending.text)
+            print("AGENT_ONE_RESULT \(ending.text)")
             if let phone = device as? TestPhone { print("AGENT_ONE_STATE \(await phone.stateJSON())") }
         }
     }
@@ -212,6 +212,7 @@ final class ChatWorkspace {
         guard let index = threads.firstIndex(where: { $0.id == id }) else { return }
         threads[index].revision += 1; threads[index].updatedAt = Date()
         saveOnPhone()
+        guard AI.source == .mac else { return }   // chats sync only through the Mac's bridge
         let chat = threads[index]
         let previous = syncTask
         syncTask = Task {
@@ -227,14 +228,14 @@ final class ChatWorkspace {
     }
 
     private func request(path: String) -> URLRequest {
-        let base = URL(string: UserDefaults.standard.string(forKey: "phoneuse.bridgeURL") ?? "http://127.0.0.1:8766")!
-        var request = URLRequest(url: base.appendingPathComponent(path)); request.timeoutInterval = 8
+        var request = URLRequest(url: Bridge.url.appendingPathComponent(path)); request.timeoutInterval = 8
         request.setValue(clientID, forHTTPHeaderField: "x-agentone-client")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         return request
     }
 
     func refresh() async {
+        guard AI.source == .mac else { return }
         do {
             let (data, response) = try await URLSession.shared.data(for: request(path: "api/threads"))
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
@@ -296,7 +297,6 @@ private struct ApprovalCard: View {
 }
 
 struct ChatsHome: View {
-    let settings: SettingsViewModel
     let connection: ConnectionModel
     @State private var workspace = ChatWorkspace()
     @State private var path: [UUID] = []
@@ -358,11 +358,11 @@ struct ChatsHome: View {
             .navigationDestination(for: UUID.self) { id in ChatDetail(workspace: workspace, threadID: id, connection: connection) }
             .sheet(isPresented: $showSettings) {
                 NavigationStack {
-                    SettingsScreen(model: settings).navigationTitle("Settings")
+                    SettingsView().navigationTitle("Settings")
                         .safeAreaInset(edge: .bottom) {
                             VStack(spacing: 14) {
                                 NavigationLink("Saved logins") { SavedLoginsView() }
-                                NavigationLink("Connected services") { ConnectedServicesView() }
+                                if AI.source == .mac { NavigationLink("Connected services") { ConnectedServicesView() } }
                             }.padding()
                         }
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
@@ -397,7 +397,7 @@ struct ChatsHome: View {
             guard !launched else { return }; launched = true
             await workspace.refresh()
             if let task = UserDefaults.standard.string(forKey: "task"), !task.isEmpty {
-                let id = workspace.create(target: ["web", "device"].contains(UserDefaults.standard.string(forKey: "drive") ?? "") ? UserDefaults.standard.string(forKey: "drive")! : "phone")
+                let id = workspace.create(target: ["web", "device", "phone"].contains(UserDefaults.standard.string(forKey: "drive") ?? "") ? UserDefaults.standard.string(forKey: "drive")! : nil)
                 workspace.drafts[id] = task; path.append(id); workspace.send(in: id, connection: connection)
                 // Test hook: -steer "text" -steerAfter seconds sends a second message while the run is going.
                 if let steer = UserDefaults.standard.string(forKey: "steer"), !steer.isEmpty {
@@ -489,7 +489,7 @@ struct ChatDetail: View {
                 .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
             }.padding(.horizontal, 14).padding(.vertical, 8).background(chatPage)
         }
-        .sheet(isPresented: $showConnection) { HermesView(connection: connection) }
+        .sheet(isPresented: $showConnection) { ConnectionView(connection: connection) }
     }
 }
 

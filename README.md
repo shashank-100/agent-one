@@ -13,7 +13,7 @@
 
 Agent One is an iPhone app with an AI agent that uses your other apps for you. You send it a message; it reads the screen, picks the next action, taps and types on the phone, and repeats until the task is done, then answers in the chat. It drives real apps (Safari, Settings, Maps, Amazon's website) the way a person would, so it needs no app-specific integration. Every step shows in the chat with a picture of the screen, and anything that pays, sends or deletes waits for your Allow.
 
-The agent loop runs in the app (Swift, on [PiDurableKit](https://github.com/finnvoor/PiDurableKit)). The model is Claude, reached through the Claude Code CLI on your Mac with your own subscription; no API key ships in the app.
+The agent loop runs in the app (Swift, on [PiDurableKit](https://github.com/finnvoor/PiDurableKit)). The model is Claude: sign in with your Claude plan or add an API key in Settings, and the phone talks to Claude directly, or point it at Claude Code on your Mac. No key ships in the app and there is no server in between.
 
 ## Installation
 
@@ -49,7 +49,7 @@ Type while it works to steer it ("actually, the black one"); the message joins t
 From the command line (developer builds), launch a task straight into a new chat:
 
 ```bash
-xcrun simctl launch booted com.agentone.app \
+xcrun simctl launch booted com.agent1ai.app \
   -task "Open Safari, go to amazon.in and add an iPhone 16 to the cart" \
   -drive device -xctestRoot <Xcode>/Platforms/iPhoneSimulator.platform/Developer/Library
 ```
@@ -102,7 +102,8 @@ The model may chain up to four actions in one reply (tap a field, type, press Re
 
 ```
 Sources/PhoneUseCore/   the agent core: loop, actions, prompt, safety rules, element lists, saved logins
+Sources/phoneuse-*      Mac command lines: run the agent, probe one step, serve a screenshot as a phone
 ios/App/                the iPhone app: chat UI, PiDurableKit agent, in-app phone control, Maps, settings
 ios/AgentDriver/        UI-test runner that drives any app from the Mac
-local/                  Claude Code bridge and chat sync
+local/                  Claude Code bridge, chat sync and the test-phone demo page
 ```

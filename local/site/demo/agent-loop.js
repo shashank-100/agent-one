@@ -2,7 +2,8 @@
 // action (/api/step), perform it on the phone, repeat. Mirrors Sources/PhoneUseCore/Agent.swift.
 (function () {
   "use strict";
-  const DPR = 3, W = 1080, H = 2400, MAX_STEPS = 25, SETTLE_MS = 900, KEEP_IMAGES = 2;
+  const DPR = 3, W = 1080, H = 2400, MAX_STEPS = 25, SETTLE_MS = 900;
+  const LIST_MARK = "Elements on screen, numbered (• can be tapped):";
   const SHOT_LIB = "https://cdn.jsdelivr.net/npm/modern-screenshot@4.4.39/dist/index.js";
   const RISK_WORDS = ["send", "post", "publish", "reply", "share", "pay", "buy", "purchase", "order", "checkout", "subscribe", "transfer",
     "book", "reserve", "confirm", "submit", "approve", "accept", "delete", "remove", "erase", "unsubscribe", "log out", "sign out"];
@@ -289,45 +290,15 @@
     }
   }
 
-  // Only the newest screen matters: older screenshots beyond KEEP_IMAGES and every older element list are
-  // replaced by a short note, so a step costs about the same at step 20 as at step 2.
-  const LIST_MARK = "Elements on screen, numbered (• can be tapped):";
-  function dropOldElementLists(copy) {
-    let newest = true;
-    for (let i = copy.length - 1; i >= 0; i--) {
-      const m = copy[i];
-      if (m.role !== "user" || !Array.isArray(m.content)) continue;
-      const texts = [];
-      for (const b of m.content) {
-        if (b.type === "text") texts.push(b);
-        if (b.type === "tool_result" && Array.isArray(b.content)) for (const c of b.content) if (c.type === "text") texts.push(c);
-      }
-      for (const t of texts) {
-        const at = t.text.indexOf(LIST_MARK);
-        if (at < 0) continue;
-        if (!newest) t.text = t.text.slice(0, at) + "(Element list of an earlier screen, not repeated.)";
-      }
-      if (texts.some((t) => t.text.includes(LIST_MARK))) newest = false;
-    }
-    return copy;
-  }
-
-  function trimImages(messages) {
-    let seen = 0;
-    const copy = dropOldElementLists(JSON.parse(JSON.stringify(messages)));
-    for (let i = copy.length - 1; i >= 0; i--) {
-      const m = copy[i];
-      if (m.role !== "user" || !Array.isArray(m.content)) continue;
-      for (const b of m.content) {
-        const holders = b.type === "tool_result" && Array.isArray(b.content) ? b.content : [b];
-        for (let j = 0; j < holders.length; j++) {
-          if (holders[j].type !== "image") continue;
-          if (++seen > KEEP_IMAGES) holders[j] = { type: "text", text: "(An earlier screen, not shown again.)" };
-        }
-        if (b.type === "image" && seen > KEEP_IMAGES) Object.assign(b, { type: "text", text: "(An earlier screen, not shown again.)" }, { source: undefined });
-      }
-    }
-    return copy;
+  // Earlier turns lose their screenshots and element lists before they go to the bridge, as in the Swift agent: the
+  // bridge rebuilds the whole history into one prompt every step, so only the newest screen matters.
+  function onlyNewestScreen(messages) {
+    const strip = (b) => {
+      if (b.type === "image") return { type: "text", text: "(earlier screenshot omitted)" };
+      if (b.type === "text" && b.text.includes(LIST_MARK)) return { ...b, text: b.text.slice(0, b.text.indexOf(LIST_MARK)) + "(element list of an earlier screen omitted)" };
+      return Array.isArray(b.content) ? { ...b, content: b.content.map(strip) } : b;
+    };
+    return messages.map((m, i) => (i < messages.length - 1 && Array.isArray(m.content) ? { ...m, content: m.content.map(strip) } : m));
   }
 
   async function run(task) {
@@ -367,7 +338,7 @@
 
         status(`Step ${step}: deciding…`);
         // Claude Code receives the complete history; do not rewrite earlier turns.
-        const { res, reply } = await askModel({ messages });
+        const { res, reply } = await askModel({ messages: onlyNewestScreen(messages) });
         if (!res.ok) return end(`Model call failed: ${reply.error || res.status}`, "err");
         tokens.input += reply.usage?.input || 0; tokens.output += reply.usage?.output || 0;
         messages.push({ role: "assistant", content: reply.content });

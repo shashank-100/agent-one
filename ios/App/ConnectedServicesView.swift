@@ -52,7 +52,7 @@ struct ConnectedServicesView: View {
     }
 
     private static func tokenStore(_ name: String) -> KeychainStore { KeychainStore(service: "agentone.mcp", account: name) }
-    private static var endpoint: URL { TestPhone.base.appendingPathComponent("api/mcp") }
+    private static var endpoint: URL { Bridge.url.appendingPathComponent("api/mcp") }
 
     private func load() async {
         struct Listing: Decodable { let servers: [Server] }

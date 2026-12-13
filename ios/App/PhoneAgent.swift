@@ -7,12 +7,20 @@ import UIKit
 /// task is its own conversation with its own context, like Pelican's profiles. Runs are durable: a task the system
 /// kills picks up again on the next launch. The model runs through the local Claude Code bridge on the Mac.
 actor PhoneAgent {
-    static let provider: ProviderID = "agentone"
-    static let model = ModelRef(provider: provider, modelId: "agent-one")
 
     /// What the screen shows the person while a run goes on.
     struct Step: Sendable { let number: Int; let text: String; var screenshot: Data? = nil }
-    enum Ending: Sendable { case done(String), failed(String), stopped }
+    enum Ending: Sendable {
+        case done(String), failed(String), stopped
+
+        var text: String {
+            switch self {
+            case .done(let text): "Done: \(text)"
+            case .failed(let text): "Could not finish: \(text)"
+            case .stopped: "Stopped."
+            }
+        }
+    }
 
     /// Asked before a tap that sends, pays, approves, cancels or deletes. Set by the UI.
     typealias Approver = @Sendable (_ summary: String, _ target: String) async -> Bool
@@ -20,7 +28,6 @@ actor PhoneAgent {
     private let device: any DeviceController
     private let storageName: String
     private var harness: Harness?
-    private var models: Models?
     private var current: Conversation?
     private var steps = 0
     /// Set when the person allows the payment step; covers placing that order in this run.
@@ -33,16 +40,11 @@ actor PhoneAgent {
     private var shown: [ScreenElement] = []
     /// The screen the numbered list was read from; a tap by number checks the screen still matches it.
     private var listScreen: ScreenFingerprint?
-    private var wantImage = false
-    /// In-app the list comes from reading the screenshot's text, so icon-only buttons are missing from it.
-    private var textOnlyList: Bool {
-        #if AGENTONE_DEVCONTROL
-        device is OnDeviceController
-        #else
-        false
-        #endif
-    }
     private var lastListHadSecret = false
+    /// Tree mode: the phone serves its accessibility tree (the Mac tree host), so the list comes from the tree and a
+    /// listed element is tapped itself. The screenshot still goes every step.
+    private var tree = false
+    private var lastList: [ScreenElement] = []
     private var started = Date()
 
     init(device: any DeviceController, storageName: String = "agent.sqlite") {
@@ -60,22 +62,21 @@ actor PhoneAgent {
         lastLabel = ""; lastScreen = nil; streak = 0; shown = []
         do {
             let harness = try await openHarness()
+            let model = try await AI.model()
             let (shot, list) = try await observe()
             let key = threadID.map { "phoneuse.conversation.\(storageName).\($0)" }
             let savedID = key.map { UserDefaults.standard.integer(forKey: $0) } ?? 0
             let restored = savedID > 0 ? try await harness.conversation(ConversationID(savedID)) : nil
             let conversation: Conversation
-            if let restored { conversation = restored }
+            if let restored { conversation = restored; try await restored.configure(AgentChange(model: model)) }
             else {
-                conversation = try await harness.createConversation(agent: AgentChange(model: try await chooseModel(), extensions: .only(phoneExtension())))
+                conversation = try await harness.createConversation(agent: AgentChange(model: model, extensions: .only(phoneExtension())))
                 if let key { UserDefaults.standard.set(conversation.id.rawValue, forKey: key) }
             }
             current = conversation
             let context = restored == nil && !history.isEmpty ? "Previous messages in this chat, for context:\n\(history)\n\n" : ""
-            let submission = try await conversation.submit([
-                .text("\(context)Task: \(task)\n\n\(Self.sizeLine(shot))\(list)"),
-                .image(ImageContent(data: shot.jpeg, mimeType: "image/jpeg")),
-            ])
+            let opening = ContentBlock.text("\(context)Task: \(task)\n\n\(Self.sizeLine(shot))\(list)")
+            let submission = try await conversation.submit([opening, .image(ImageContent(data: shot.jpeg, mimeType: "image/jpeg"))])
             _ = try await submission.wait()
         } catch is CancellationError {
             return .stopped
@@ -97,16 +98,11 @@ actor PhoneAgent {
 
     private func openHarness() async throws -> Harness {
         if let harness { return harness }
-        let models = Models(credentials: InMemoryCredentialStore())  // keys are set per run from our own Keychain store; nothing to persist here
-        // The local bridge speaks the OpenAI chat API and runs Claude Code; no token ships in the app.
-        try await models.register(CustomProvider(
-            id: Self.provider, name: "Agent One", baseURL: TestPhone.base.appendingPathComponent("v1"),
-            api: .openAICompletions, apiKey: "none",
-            models: [.init(id: "agent-one", input: ["text", "image"], contextWindow: 128_000, maxTokens: 4096,
-                           compat: ["supportsDeveloperRole": false, "supportsStore": false])]))
+        if let remote = device as? RemoteDevice { tree = !(await remote.elements()).isEmpty }
+        print("AGENT_MODE \(tree ? "screenshot + accessibility tree" : "screenshot")")
         let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         // Several tool calls in one reply run one after another, in order (tap a field, type, Return).
-        let opened = try await Harness.open(.sqlite(at: folder.appendingPathComponent(storageName)), models: models,
+        let opened = try await Harness.open(.sqlite(at: folder.appendingPathComponent(storageName)), models: AI.models,
                                             extensions: [phoneExtension()], settings: Settings(toolExecution: .sequential))
         // pi-durable resumes unfinished work when storage opens. A run cut off by a crash or a kill must not carry on
         // by itself next to a new one (twice it reached a checkout page in parallel), so every conversation is stopped
@@ -118,33 +114,13 @@ actor PhoneAgent {
             cursor = page.next
         } while cursor != nil
         harness = opened
-        self.models = models
         return opened
     }
 
-    /// The local bridge runs the actual Claude Code CLI. No direct provider or API-key route is used.
-    private func chooseModel() async throws -> ModelRef {
-        /* Direct provider selection disabled: always use the local Claude Code bridge.
-        guard let models else { return Self.model }
-        let saved = ModelSettings()
-        let chosen = UserDefaults.standard.string(forKey: "phoneuse.provider").flatMap(ModelProvider.init(rawValue:)) ?? .claude
-        if chosen == .claude, let key = saved.secret(for: .claude), key.hasPrefix("sk-ant-api") {
-            try await models.setAPIKey(key, for: .anthropic)
-            return .anthropic(ModelProvider.claude.defaultModel)
-        }
-        // GLM disabled.
-//         if chosen == .glm, let key = saved.secret(for: .glm), !key.isEmpty {
-//             try await models.register(CustomProvider(
-//                 id: "zai", name: "Z.ai", baseURL: URL(string: "https://api.z.ai/api/coding/paas/v4")!, api: .openAICompletions,
-//                 apiKey: key, models: [.init(id: ModelProvider.glm.defaultModel, input: ["text", "image"], contextWindow: 128_000, maxTokens: 4096,
-//                                             compat: ["supportsDeveloperRole": false, "supportsStore": false])]))
-//             return ModelRef(provider: "zai", modelId: ModelProvider.glm.defaultModel)
-//         }
-        */
-        return Self.model
-    }
-
     // MARK: - Tools
+
+    /// Saved logins (iPhone Keychain). The agent types them; the model only ever sees their names.
+    private let vault = KeychainVault()
 
     private struct Point: Decodable, Sendable { var element: Int?; var x: Int?; var y: Int?; var target: String?; var irreversible: Bool? }
     private struct SwipeArgs: Decodable, Sendable { var from_x: Int; var from_y: Int; var to_x: Int; var to_y: Int }
@@ -153,6 +129,13 @@ actor PhoneAgent {
     private struct AppArgs: Decodable, Sendable { var name: String }
     private struct MapsSearchArgs: Decodable, Sendable { var query: String; var near: String? }
     private struct MapsRouteArgs: Decodable, Sendable { var from: String; var to: String; var mode: String? }
+    private struct FillArgs: Decodable, Sendable { var element: Int?; var name: String; var clear: Bool? }
+    private struct WaitArgs: Decodable, Sendable { var seconds: Int? }
+    private struct WaitForArgs: Decodable, Sendable { var text: String; var seconds: Int? }
+    private struct SliderArgs: Decodable, Sendable { var track_left_x: Int; var track_right_x: Int; var y: Int; var knob_x: Int; var percent: Int }
+    private struct PickerArgs: Decodable, Sendable { var x: Int; var y: Int; var rows: Int; var row_height: Int? }
+    private struct FinishArgs: Decodable, Sendable { var success: Bool; var answer: String }
+    private struct ReasonArgs: Decodable, Sendable { var reason: String }
 
     /// Opens shortcuts://run-shortcut, the public way for an app to run a shortcut; iOS then shows the Shortcuts app.
     @MainActor private static func runShortcut(_ name: String) async throws {
@@ -162,13 +145,6 @@ actor PhoneAgent {
             throw PhoneAgentError("Shortcuts could not be opened to run \"\(name)\".")
         }
     }
-    private struct FillArgs: Decodable, Sendable { var element: Int?; var name: String; var clear: Bool? }
-    /// Saved logins (iPhone Keychain). The agent types them; the model only ever sees their names.
-    private let vault = KeychainVault()
-    private struct WaitArgs: Decodable, Sendable { var seconds: Int? }
-    private struct WaitForArgs: Decodable, Sendable { var text: String; var seconds: Int? }
-    private struct SliderArgs: Decodable, Sendable { var track_left_x: Int; var track_right_x: Int; var y: Int; var knob_x: Int; var percent: Int }
-    private struct PickerArgs: Decodable, Sendable { var x: Int; var y: Int; var rows: Int; var row_height: Int? }
 
     /// Reads the screen every half second until `text` shows up, then returns the screen like any action does.
     private func waitFor(_ text: String, seconds: Int) async throws -> ToolResult {
@@ -184,8 +160,6 @@ actor PhoneAgent {
         let note = "\"\(text)\" did not appear within \(seconds) s."
         return try await act("wait_for \"\(text)\" — \(appeared ? "found" : "not found")") { _ in if !appeared { throw PhoneAgentError(note) } }
     }
-    private struct FinishArgs: Decodable, Sendable { var success: Bool; var answer: String }
-    private struct ReasonArgs: Decodable, Sendable { var reason: String }
 
     nonisolated private func phoneExtension() -> Extension {
         let x = JSONSchema.integer("Horizontal position in pixels of the screenshot, 0 at the left edge")
@@ -199,6 +173,10 @@ actor PhoneAgent {
                 "element": element, "x": x.optional, "y": y.optional, "target": .string("The text on the thing you tap, exactly as written"),
                 "irreversible": .boolean("True if this tap sends, posts, pays, orders, books, approves, cancels or deletes something"),
             ])) { (a: Point, _) in
+                // From the tree, the element is tapped itself: found again by kind and label, scrolled into view.
+                if let e = await self.treeElement(a.element) {
+                    return try await self.act("tap \"\(e.text)\" (element \(a.element ?? 0))") { try await ($0 as! any ElementTapper).tap(e) }
+                }
                 let p = try await self.point(a.element, a.x, a.y)
                 return try await self.act("tap \"\(a.target ?? "")\" @ \(p.x),\(p.y)") { try await $0.tap(x: p.x, y: p.y) }
             }
@@ -242,9 +220,6 @@ actor PhoneAgent {
                 "clear": JSONSchema.boolean("True to replace what the field holds").optional,
             ])) { (a: FillArgs, _) in
                 try await self.fill(a.name, element: a.element, clear: a.clear ?? false)
-            }
-            Tool("look", description: "Get a screenshot of the screen now, when the element list is not enough to decide.") { _ in
-                try await self.look()
             }
             Tool("press_enter", description: "Press the Return / Search key.") { _ in try await self.act("press_enter") { try await $0.pressEnter() } }
             Tool("open_app", description: "Open an installed app by its name.", parameters: .object(["name": .string("The app's name")])) { (a: AppArgs, _) in
@@ -346,15 +321,15 @@ actor PhoneAgent {
         await onStep?(Step(number: steps, text: isError ? "\(label) — \(note)" : label, screenshot: lastListHadSecret ? nil : shot.jpeg))
         // Stuck: the same action on an unchanged screen. Warn at 3 in a row, stop at 6.
         let screen = ScreenFingerprint(jpeg: shot.jpeg)
-        if label == lastLabel, let screen, let lastScreen, screen.isSameScreen(as: lastScreen) { streak += 1 } else { streak = 1 }
-        lastLabel = label; lastScreen = screen
+        let unchanged = tree ? shown == lastList : (screen.flatMap { s in lastScreen.map { s.isSameScreen(as: $0) } } ?? false)
+        if label == lastLabel, unchanged { streak += 1 } else { streak = 1 }
+        lastLabel = label; lastScreen = screen; lastList = shown
         if streak >= 6 { ending = .failed("Stopped: the same action kept failing."); return ToolResult.text(note).terminating() }
         if streak >= 3 { note += " This is the same action on an unchanged screen again; it is not working. Try something else." }
-        // Text first, picture on demand (macos-harness): the image goes back only after an error, when nothing is
-        // listed, or when the model asked with look.
-        let withImage = !lastListHadSecret && (isError || list.isEmpty || wantImage)
-        wantImage = false
-        var output: [ContentBlock] = [.text("\(note)\n\(Self.sizeLine(shot))\(list)" + (withImage ? "" : textOnlyList ? "\n(No screenshot: this list is only the text read off the screen; icons and pictures are not in it. Call look to see the screen.)" : "\n(No screenshot: the element list is the screen. Call look to see it.)"))]
+        // The screenshot goes every step, except while a saved login is visible on screen.
+        let withImage = !lastListHadSecret
+        print("AGENT_TO_MODEL step \(steps) image=\(withImage ? 1 : 0)")
+        var output: [ContentBlock] = [.text("\(note)\n\(Self.sizeLine(shot))\(list)")]
         if withImage { output.append(.image(ImageContent(data: shot.jpeg, mimeType: "image/jpeg"))) }
         return ToolResult(output: output, isError: isError)
     }
@@ -362,6 +337,18 @@ actor PhoneAgent {
     /// Waits until the screen stops changing (up to ~2.5 s), then returns it with the element list. The list is
     /// sent in full only when it changed, as macOS Harness does, to keep each step small.
     private func observe() async throws -> (Screenshot, String) {
+        if tree, let reader = device as? any ElementReader {
+            try await Task.sleep(for: .milliseconds(300))
+            var elements = await reader.elements()
+            for _ in 0..<4 {
+                try await Task.sleep(for: .milliseconds(350))
+                let next = await reader.elements()
+                if next == elements { break }
+                elements = next
+            }
+            let shot = try await device.screenshot()
+            return (shot, await listText(elements))
+        }
         try await Task.sleep(for: .milliseconds(400))
         var shot = try await device.screenshot()
         for _ in 0..<4 {
@@ -374,21 +361,44 @@ actor PhoneAgent {
         guard let reader = device as? any ElementReader else { return (shot, "") }
         let elements = await reader.elements()
         listScreen = ScreenFingerprint(jpeg: shot.jpeg)
-        if !shown.isEmpty, elements == shown { return (shot, "\nElements on screen: unchanged since the last list (same numbers).") }
-        shown = elements
-        let lines = elements.enumerated().map { i, e in "\(i + 1) \(e.tappable ? "•" : "-") \"\(e.text)\" [x=\(e.x) y=\(e.y) w=\(e.width) h=\(e.height)]" }
-        // A field that holds a saved login must not show its value to the model.
-        return (shot, await vault.redact("\nElements on screen, numbered (• can be tapped):\n" + lines.joined(separator: "\n")))
+        return (shot, await listText(elements))
     }
 
-    /// The point to act on: the centre of a listed element, or the given pixels.
-    /// The point to act on. For an element number, the screen must still be the one the list came from: if it changed
+    /// The numbered list the model reads. In tree mode each line also says what the element is and whether it is
+    /// above or below the visible part of the screen.
+    private func listText(_ elements: [ScreenElement]) async -> String {
+        if !shown.isEmpty, elements == shown { return "\nElements on screen: unchanged since the last list (same numbers)." }
+        shown = elements
+        let lines = elements.enumerated().map { i, e in
+            let kind = e.kind.isEmpty ? "" : " \(e.kind)"
+            let place = switch e.place { case .onScreen: ""; case .above: " (above the screen)"; case .below: " (below the screen)" }
+            return "\(i + 1) \(e.tappable ? "•" : "-")\(kind) \"\(e.text)\" [x=\(e.x) y=\(e.y) w=\(e.width) h=\(e.height)]\(place)"
+        }
+        // A field that holds a saved login must not show its value to the model.
+        return await vault.redact("\nElements on screen, numbered (• can be tapped):\n" + lines.joined(separator: "\n"))
+    }
+
+    /// The listed element to tap itself, in tree mode on a phone that can.
+    private func treeElement(_ number: Int?) -> ScreenElement? {
+        guard tree, device is any ElementTapper, let number, number > 0, number <= shown.count else { return nil }
+        return shown[number - 1]
+    }
+
+    /// The point to act on: the centre of a listed element, or the given pixels. For an element number, the screen must still be the one the list came from: if it changed
     /// (a page moved, a banner rotated), the element is found again by its text, and a tap that can't be placed for
     /// sure is refused rather than landing on whatever is there now.
     private func point(_ element: Int?, _ x: Int?, _ y: Int?) async throws -> (x: Int, y: Int) {
         if let element, element > 0 {
             guard element <= shown.count else { throw PhoneAgentError("There is no element \(element) in the list on this screen.") }
             let wanted = shown[element - 1]
+            if tree {
+                guard let reader = device as? any ElementReader else { return wanted.center }
+                let fresh = await reader.elements()
+                if fresh == shown { return wanted.center }
+                let matches = fresh.filter { $0.text == wanted.text && $0.kind == wanted.kind }
+                if matches.count == 1 { return matches[0].center }
+                throw PhoneAgentError("The screen changed since the list: read the new list and pick \"\(wanted.text)\" again.")
+            }
             guard let listScreen, let now = try? await device.screenshot(), let current = ScreenFingerprint(jpeg: now.jpeg),
                   !current.isSameScreen(as: listScreen), let reader = device as? any ElementReader else { return wanted.center }
             let fresh = await reader.elements()
@@ -404,7 +414,6 @@ actor PhoneAgent {
         guard let x, let y else { throw PhoneAgentError("Give an element number, or x and y.") }
         return (x, y)
     }
-
 
     /// Types a saved login into a field. Nothing about the value goes into the conversation, and no screenshot follows.
     private func fill(_ name: String, element: Int?, clear: Bool) async throws -> ToolResult {
@@ -422,12 +431,6 @@ actor PhoneAgent {
         // No screenshot with this step: it would show the field, and steps are saved to the chat thread.
         await onStep?(Step(number: steps, text: "fill saved login “\(name)”", screenshot: nil))
         return ToolResult.text("Filled the saved login \(name) (value hidden).")
-    }
-
-    private func look() async throws -> ToolResult {
-        if lastListHadSecret { return ToolResult.text("No screenshot while a saved login is visible on screen; use the element list.") }
-        let shot = try await device.screenshot()
-        return ToolResult(output: [.text(Self.sizeLine(shot)), .image(ImageContent(data: shot.jpeg, mimeType: "image/jpeg"))])
     }
 
     private func finish(_ value: Ending) { ending = value }

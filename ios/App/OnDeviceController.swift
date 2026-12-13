@@ -23,6 +23,9 @@ final class OnDeviceController: DeviceController, ElementReader, @unchecked Send
     private let scale: CGFloat
     private let screenSize: CGSize
     private var loaded = false
+    private var ready = false
+    private var frontID: String?
+    private var lastImage: CGImage?
 
     @MainActor init() {
         scale = UIScreen.main.scale
@@ -48,7 +51,8 @@ final class OnDeviceController: DeviceController, ElementReader, @unchecked Send
         var any = false
         for path in paths where dlopen(path, RTLD_NOW) != nil { any = true }
         // XCTest creates its observation center on first use, and only allows that on the main thread.
-        onMain { _ = (NSClassFromString("XCTestObservationCenter") as? NSObject.Type)?.perform(NSSelectorFromString("sharedTestObservationCenter")) }
+        let observe = { _ = (NSClassFromString("XCTestObservationCenter") as? NSObject.Type)?.perform(NSSelectorFromString("sharedTestObservationCenter")) }
+        if Thread.isMainThread { observe() } else { DispatchQueue.main.sync(execute: observe) }
         guard any, NSClassFromString("XCSynthesizedEventRecord") != nil else {
             throw Failure("The test framework is not available. Mount the developer disk image (LocalDevVPN) and try again.")
         }
@@ -82,36 +86,6 @@ final class OnDeviceController: DeviceController, ElementReader, @unchecked Send
         do { try await pressHome(); out.append("home: pressed") } catch { out.append("home: \(error.localizedDescription)") }
         try? await Task.sleep(for: .seconds(2))
         do { try await tap(x: point.x, y: point.y); out.append("tap: sent") } catch { out.append("tap: \(error.localizedDescription)") }
-        // Which accessibility entry points exist in-process (for reading the element tree without XCUIApplication)?
-        func methods(_ cls: AnyClass?, _ filter: [String]) -> [String] {
-            guard let cls else { return [] }
-            var count: UInt32 = 0
-            var names: [String] = []
-            for c in [cls, object_getClass(cls)].compactMap({ $0 }) {
-                guard let list = class_copyMethodList(c, &count) else { continue }
-                for i in 0..<Int(count) {
-                    let n = NSStringFromSelector(method_getName(list[i]))
-                    if filter.contains(where: { n.localizedCaseInsensitiveContains($0) }) { names.append(n) }
-                }
-                free(list)
-            }
-            return names.sorted()
-        }
-        let words = ["snapshot", "activeApplication", "elementAt", "attributes", "systemApplication"]
-        out.append("XCAXClient_iOS: " + methods(NSClassFromString("XCAXClient_iOS"), words).joined(separator: ", "))
-        if let sessionClass = NSClassFromString("XCTRunnerDaemonSession") as? NSObject.Type,
-           let session = sessionClass.perform(NSSelectorFromString("sharedSession"))?.takeUnretainedValue() as? NSObject,
-           session.responds(to: NSSelectorFromString("daemonProxy")),
-           let proxy = session.perform(NSSelectorFromString("daemonProxy"))?.takeUnretainedValue() as? NSObject {
-            out.append("daemonProxy (\(type(of: proxy))): " + methods(type(of: proxy), words).joined(separator: ", "))
-        }
-        out.append("XCTestManager_ManagerInterface protocol: " + {
-            guard let proto = objc_getProtocol("XCTestManager_ManagerInterface") else { return "missing" }
-            var count: UInt32 = 0
-            guard let list = protocol_copyMethodDescriptionList(proto, true, true, &count) else { return "none" }
-            defer { free(list) }
-            return (0..<Int(count)).compactMap { i in list[i].name.map(NSStringFromSelector) }.filter { n in words.contains(where: { n.localizedCaseInsensitiveContains($0) }) }.sorted().joined(separator: ", ")
-        }())
         do { let s = try await screenshot(); out.append("screenshot: \(s.width)x\(s.height)") } catch { out.append("screenshot: \(error.localizedDescription)") }
         let started = Date()
         let found = await elements()
@@ -119,151 +93,11 @@ final class OnDeviceController: DeviceController, ElementReader, @unchecked Send
         return out.joined(separator: "\n")
     }
 
-    private var ready = false
-    private var frontID: String?
-    private var lastImage: CGImage?
     /// Loads the test framework and turns automation on the first time the agent needs the phone.
     private func ensureReady() throws {
         guard !ready else { return }
         try enableAutomation()
         ready = true
-    }
-
-    /// Step-by-step check of reading the front app's accessibility tree through the test daemon (no XCUIApplication,
-    /// no in-app accessibility privileges needed: testmanagerd does the reading).
-    private func axProbe() -> String {
-        var out: [String] = []
-        guard let elementClass = NSClassFromString("XCAccessibilityElement") else { return "ax: no XCAccessibilityElement" }
-        var count: UInt32 = 0
-        if let meta = object_getClass(elementClass), let list = class_copyMethodList(meta, &count) {
-            out.append("XCAccessibilityElement class methods: " + (0..<Int(count)).map { NSStringFromSelector(method_getName(list[$0])) }.sorted().joined(separator: ", "))
-            free(list)
-        }
-        guard let sessionClass = NSClassFromString("XCTRunnerDaemonSession") as? NSObject.Type,
-              let session = sessionClass.perform(NSSelectorFromString("sharedSession"))?.takeUnretainedValue() as? NSObject,
-              let proxy = session.perform(NSSelectorFromString("daemonProxy"))?.takeUnretainedValue() as? NSObject else { return out.joined(separator: "\n") + "\nax: no daemon proxy" }
-        let cls = elementClass as! NSObject.Type
-        guard let deviceSel = ["deviceElement", "systemWideElement", "systemWide"].first(where: { cls.responds(to: NSSelectorFromString($0)) }),
-              let device = cls.perform(NSSelectorFromString(deviceSel))?.takeUnretainedValue() as? NSObject else {
-            return out.joined(separator: "\n") + "\nax: no device element constructor"
-        }
-        out.append("device element via \(deviceSel)")
-        func fetch(_ attributes: [String], _ element: NSObject) -> NSDictionary? {
-            let sel = NSSelectorFromString("_XCT_fetchAttributes:forElement:reply:")
-            typealias Reply = @convention(block) (NSDictionary?, NSError?) -> Void
-            typealias Fn = @convention(c) (NSObject, Selector, NSArray, NSObject, Reply) -> Void
-            let done = DispatchSemaphore(value: 0)
-            var result: NSDictionary?
-            let reply: Reply = { dict, error in
-                result = dict
-                if let error { out.append("  error: \(error.localizedDescription)") }
-                done.signal()
-            }
-            unsafeBitCast(class_getMethodImplementation(type(of: proxy), sel), to: Fn.self)(proxy, sel, attributes as NSArray, element, reply)
-            if done.wait(timeout: .now() + 30) == .timedOut { out.append("  no reply in 30 s for \(attributes)") }
-            return result
-        }
-        // A test runner asks the daemon to load accessibility before reading any tree.
-        var count2: UInt32 = 0
-        var axCalls: [String] = []
-        if let list = class_copyMethodList(type(of: proxy), &count2) {
-            axCalls = (0..<Int(count2)).map { NSStringFromSelector(method_getName(list[$0])) }.filter { $0.localizedCaseInsensitiveContains("ccessibility") }
-            free(list)
-        }
-        out.append("daemon accessibility calls: \(axCalls.sorted())")
-        if let load = axCalls.first(where: { $0.hasPrefix("_XCT_loadAccessibilityWithTimeout:") }) {
-            typealias LoadReply = @convention(block) (Bool, NSError?) -> Void
-            typealias LoadFn = @convention(c) (NSObject, Selector, Double, LoadReply) -> Void
-            let loaded = DispatchSemaphore(value: 0)
-            var ok = false
-            let r: LoadReply = { b, e in ok = b; if let e { out.append("  load error: \(e.localizedDescription)") }; loaded.signal() }
-            let sel = NSSelectorFromString(load)
-            unsafeBitCast(class_getMethodImplementation(type(of: proxy), sel), to: LoadFn.self)(proxy, sel, 30, r)
-            out.append("load accessibility: \(loaded.wait(timeout: .now() + 35) == .timedOut ? "no reply" : (ok ? "ok" : "false"))")
-        }
-        let sys = fetch(["XC_kAXXCAttributeSystemAppApplication"], device)
-        out.append("device → system app: \(sys.map { "\($0)".prefix(300) } ?? "nil")")
-        if let systemApp = sys?.allValues.first as? NSObject {
-            let apps = fetch(["XC_kAXXCAttributeFocusedApplications", "XC_kAXXCAttributeRunningApplications"], systemApp)
-            out.append("system app → focused/running: \(apps.map { "\($0)".prefix(500) } ?? "nil")")
-        }
-        return out.joined(separator: "\n")
-    }
-
-    /// The other route to the tree: ask testmanagerd which element is under a point (that names the front app's
-    /// process), then for a snapshot of that app. Neither call needs XCUIApplication or the system-app attribute
-    /// that times out in `axProbe`.
-    private func snapshotProbe(at point: CGPoint) -> String {
-        var out: [String] = []
-        func note(_ line: String) { out.append(line); print("SNAPSHOT_PROBE \(line)") }
-        guard let sessionClass = NSClassFromString("XCTRunnerDaemonSession") as? NSObject.Type,
-              let session = sessionClass.perform(NSSelectorFromString("sharedSession"))?.takeUnretainedValue() as? NSObject,
-              let proxy = session.perform(NSSelectorFromString("daemonProxy"))?.takeUnretainedValue() as? NSObject else { return "snapshot: no daemon proxy" }
-
-        typealias ElementReply = @convention(block) (NSObject?, NSError?) -> Void
-        typealias AtPoint = @convention(c) (NSObject, Selector, CGPoint, ElementReply) -> Void
-        var hit: NSObject?
-        let gotHit = DispatchSemaphore(value: 0)
-        let atPoint = NSSelectorFromString("_XCT_requestElementAtPoint:reply:")
-        let onHit: ElementReply = { element, error in
-            print("SNAPSHOT_PROBE reply: \(element.map { NSStringFromClass(type(of: $0)) } ?? "nil") error \(error?.localizedDescription ?? "none")")
-            hit = element
-            if let error { note("element at point error: \(error.localizedDescription)") }
-            gotHit.signal()
-        }
-        note("asking for the element at \(point)")
-        // The proxy call itself can block until the daemon answers, so it runs off this thread and the wait below times out.
-        Thread.detachNewThread { unsafeBitCast(class_getMethodImplementation(type(of: proxy), atPoint), to: AtPoint.self)(proxy, atPoint, point, onHit) }
-        if gotHit.wait(timeout: .now() + 20) == .timedOut { return (out + ["element at point: no reply in 20 s"]).joined(separator: "\n") }
-        guard let hit else { return (out + ["element at point: nil"]).joined(separator: "\n") }
-        note("got an element; reading its process id")
-        let pid = (hit.value(forKey: "processIdentifier") as? NSNumber)?.int32Value ?? 0
-        note("element at \(point): pid \(pid)")
-
-        guard let elementClass = NSClassFromString("XCAccessibilityElement") as? NSObject.Type,
-              elementClass.responds(to: NSSelectorFromString("elementWithProcessIdentifier:")) else { return (out + ["no elementWithProcessIdentifier:"]).joined(separator: "\n") }
-        typealias ForPID = @convention(c) (AnyClass, Selector, Int32) -> NSObject?
-        let forPID = NSSelectorFromString("elementWithProcessIdentifier:")
-        guard let app = unsafeBitCast(method_getImplementation(class_getClassMethod(elementClass, forPID)!), to: ForPID.self)(elementClass, forPID, pid) else {
-            return (out + ["app element: nil"]).joined(separator: "\n")
-        }
-
-        // Parameters a UI test would send (max depth, children limits); an empty dictionary when the client has none.
-        var parameters: NSDictionary = [:]
-        if let client = (NSClassFromString("XCAXClient_iOS") as? NSObject.Type)?.perform(NSSelectorFromString("sharedClient"))?.takeUnretainedValue() as? NSObject,
-           client.responds(to: NSSelectorFromString("defaultParameters")),
-           let p = client.perform(NSSelectorFromString("defaultParameters"))?.takeUnretainedValue() as? NSDictionary { parameters = p }
-        note("parameters: \(parameters)")
-
-        typealias SnapshotReply = @convention(block) (NSObject?, NSError?) -> Void
-        typealias Snapshot = @convention(c) (NSObject, Selector, NSObject, NSArray?, NSDictionary, SnapshotReply) -> Void
-        let request = NSSelectorFromString("_XCT_requestSnapshotForElement:attributes:parameters:reply:")
-        let attributes = ["XC_kAXXCAttributeLabel", "XC_kAXXCAttributeTitle", "XC_kAXXCAttributeValue", "XC_kAXXCAttributeFrame",
-                          "XC_kAXXCAttributeElementType", "XC_kAXXCAttributeIdentifier", "XC_kAXXCAttributeIsEnabled", "XC_kAXXCAttributeTraits"] as NSArray
-        for (name, attrs) in [("named attributes", attributes as NSArray?), ("no attributes", nil)] {
-            let started = Date()
-            var snapshot: NSObject?
-            let got = DispatchSemaphore(value: 0)
-            let onSnapshot: SnapshotReply = { s, error in
-                snapshot = s
-                if let error { note("snapshot (\(name)) error: \(error.localizedDescription)") }
-                got.signal()
-            }
-            note("asking for a snapshot (\(name))")
-            Thread.detachNewThread { unsafeBitCast(class_getMethodImplementation(type(of: proxy), request), to: Snapshot.self)(proxy, request, app, attrs, parameters, onSnapshot) }
-            if got.wait(timeout: .now() + 30) == .timedOut { note("snapshot (\(name)): no reply in 30 s"); continue }
-            guard let snapshot else { note("snapshot (\(name)): nil"); continue }
-            note("snapshot (\(name)) in \(String(format: "%.2f", Date().timeIntervalSince(started)))s: \(type(of: snapshot))")
-            if let dict = snapshot.perform(NSSelectorFromString("dictionaryRepresentation"))?.takeUnretainedValue() as? [String: Any] {
-                var found: [ScreenElement] = []
-                walk(dict, into: &found)
-                note("  \(found.count) elements: " + found.prefix(15).map { "\($0.text)\($0.tappable ? "*" : "")" }.joined(separator: " | "))
-            } else {
-                note("  keys: \(String(describing: snapshot).prefix(300))")
-            }
-            break
-        }
-        return out.joined(separator: "\n")
     }
 
     // MARK: - DeviceController
@@ -380,7 +214,7 @@ final class OnDeviceController: DeviceController, ElementReader, @unchecked Send
         return Screenshot(jpeg: jpeg, width: Int(image.size.width * image.scale), height: Int(image.size.height * image.scale))
     }
 
-    // MARK: - Accessibility tree → numbered elements
+    // MARK: - Screen text → numbered elements
 
     /// The text on the last screenshot, as numbered elements: each line Vision reads becomes one tappable element
     /// with its box in screenshot pixels. In-app there is no accessibility tree (testmanagerd does not answer this
@@ -400,22 +234,6 @@ final class OnDeviceController: DeviceController, ElementReader, @unchecked Send
                                  width: max(1, Int(box.width * w)), height: max(1, Int(box.height * h)), tappable: true)
         }
         return Array(found.sorted { ($0.y, $0.x) < ($1.y, $1.x) }.prefix(90))
-    }
-
-    private func walk(_ node: [String: Any], into out: inout [ScreenElement]) {
-        let label = (node["label"] as? String) ?? (node["title"] as? String) ?? (node["value"] as? String) ?? ""
-        let type = (node["elementType"] as? Int) ?? 0
-        // Button 9, cell 75, text field 49, secure field 50, switch 40, link 39, tab 17, search field 51
-        let tappable = [9, 75, 49, 50, 40, 39, 17, 51, 38].contains(type)
-        if let frame = node["frame"] as? [String: Any],
-           let x = frame["X"] as? Double, let y = frame["Y"] as? Double,
-           let w = frame["Width"] as? Double, let h = frame["Height"] as? Double,
-           w >= 4, h >= 4, !label.isEmpty || tappable,
-           x + w > 0, y + h > 0, x < Double(screenSize.width), y < Double(screenSize.height) {
-            let k = Double(scale)
-            out.append(ScreenElement(text: String(label.prefix(60)), x: Int(x * k), y: Int(y * k), width: Int(w * k), height: Int(h * k), tappable: tappable))
-        }
-        for child in (node["children"] as? [[String: Any]]) ?? [] { walk(child, into: &out) }
     }
 
     // MARK: - Event plumbing
@@ -504,43 +322,7 @@ final class OnDeviceController: DeviceController, ElementReader, @unchecked Send
         (NSClassFromString("XCUIDevice") as? NSObject.Type)?.perform(NSSelectorFromString("sharedDevice"))?.takeUnretainedValue() as? NSObject
     }
 
-    /// XCUIApplication and its snapshots must be used on the main thread.
-    private func onMain<T>(_ work: () -> T) -> T {
-        Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work)
-    }
-
-    private func application(_ bundleID: String) -> NSObject? {
-        onMain { makeApplication(bundleID) }
-    }
-
-    private func makeApplication(_ bundleID: String) -> NSObject? {
-        guard let cls = NSClassFromString("XCUIApplication") as? NSObject.Type else { return nil }
-        let alloc = cls.perform(NSSelectorFromString("alloc"))!.takeUnretainedValue() as! NSObject
-        return alloc.perform(NSSelectorFromString("initWithBundleIdentifier:"), with: bundleID)?.takeUnretainedValue() as? NSObject
-    }
-
-    /// The app in front: the last one the agent opened if it is still in the foreground, else the first known app
-    /// running in the foreground, else the home screen. (XCUIApplication.state 4 = running in the foreground.)
-    private func frontApplication() -> NSObject? {
-        func foreground(_ id: String) -> NSObject? {
-            guard let app = application(id) else { return nil }
-            let sel = NSSelectorFromString("state")
-            guard app.responds(to: sel) else { return nil }
-            typealias Fn = @convention(c) (NSObject, Selector) -> UInt
-            return unsafeBitCast(class_getMethodImplementation(type(of: app), sel), to: Fn.self)(app, sel) == 4 ? app : nil
-        }
-        if let id = frontID, let app = foreground(id) { return app }
-        for id in Set(Self.knownIDs) { if let app = foreground(id) { frontID = id; return app } }
-        return application("com.apple.springboard")
-    }
-
-    /// App names the agent uses → bundle identifiers. Unknown names fall back to SpringBoard search in the agent.
-    static var knownIDs: [String] {
-        ["com.apple.Preferences", "com.apple.mobilesafari", "com.apple.mobileslideshow", "com.apple.DocumentsApp", "com.apple.MobileSMS",
-         "com.apple.mobilemail", "com.apple.mobilecal", "com.apple.mobiletimer", "com.apple.mobilenotes", "com.apple.Maps",
-         "com.apple.MobileAddressBook", "com.amazon.Amazon", "net.whatsapp.WhatsApp"]
-    }
-
+    /// An app name the agent uses → its bundle identifier: well-known apps first, then every installed app.
     static func bundleID(for name: String) -> String? {
         let key = name.lowercased().trimmingCharacters(in: .whitespaces)
         let known: [String: String] = [

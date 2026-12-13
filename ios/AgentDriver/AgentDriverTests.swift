@@ -49,7 +49,7 @@ final class ChatFollowUpTests: XCTestCase {
         let title = env["CHAT_TITLE"] ?? "Open the Calculator"
         let followUp = env["CHAT_FOLLOW_UP"] ?? "Now multiply that result by 2. Tell me the result."
         let expect = env["CHAT_EXPECT"] ?? "288"
-        let app = XCUIApplication(bundleIdentifier: "com.agentone.app")
+        let app = XCUIApplication(bundleIdentifier: "com.agent1ai.app")
         app.terminate()
         app.activate()   // a fresh launch: the thread list comes from saved storage
         let thread = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
@@ -91,7 +91,7 @@ final class UITestDevice: DeviceController, ElementReader, ElementTapper, ValueS
         "safari": "com.apple.mobilesafari", "settings": "com.apple.Preferences", "photos": "com.apple.mobileslideshow",
         "files": "com.apple.DocumentsApp", "messages": "com.apple.MobileSMS", "contacts": "com.apple.MobileAddressBook",
         "calendar": "com.apple.mobilecal", "maps": "com.apple.Maps", "amazon": "com.amazon.Amazon",
-        "agent one": "com.agentone.app",
+        "agent one": "com.agent1ai.app",
     ]
 
     /// The app actually in front, however it was opened (dock tap, link, open_app): the first known app running in
