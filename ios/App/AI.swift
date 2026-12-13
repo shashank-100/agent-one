@@ -1,17 +1,20 @@
 import Foundation
 import PiDurableKit
 
-/// Where the agent's model runs. As in Pelican, the phone talks straight to the person's own AI, with no server of ours
-/// in between: Claude signed in with their Claude plan or an API key (kept in the Keychain), or Claude Code on their Mac.
+/// Where the agent's model runs: Agent One's own Claude (our worker, free with a daily limit, answering only this app),
+/// the person's own Claude (signed in with their Claude plan or an API key, kept in the Keychain), or Claude Code on
+/// their Mac (development builds).
 enum AI {
-    enum Source: String { case claude, mac }
+    enum Source: String { case agentone, claude, mac }
 
     static let sourceKey = "phoneuse.ai"
-    static var source: Source { UserDefaults.standard.string(forKey: sourceKey).flatMap(Source.init) ?? .claude }
+    static var source: Source { UserDefaults.standard.string(forKey: sourceKey).flatMap(Source.init) ?? .agentone }
 
-    static let models = Models(credentials: .keychain(service: "com.agent1ai.app.ai"))
+    static let models = Models(credentials: .keychain(service: "com.agent1ai.app.ai"),
+                               runtime: Runtime(configuration: .init(urlSessionConfiguration: AgentOneCloud.session)))
 
     private static let mac: ProviderID = "agentone"
+    private static let cloud: ProviderID = "agentone-cloud"
 
     struct NotConnected: LocalizedError {
         var errorDescription: String? { "Connect Claude in Settings first: sign in with your Claude plan or add an API key." }
@@ -22,6 +25,13 @@ enum AI {
     /// The model to run on, for the source picked in Settings.
     static func model() async throws -> ModelRef {
         switch source {
+        case .agentone:
+            // The worker fixes the model and holds the key; the app's own signature is what lets it in.
+            try? await models.unregister(cloud)
+            try await models.register(CustomProvider(
+                id: cloud, name: "Agent One", baseURL: AgentOneCloud.url, api: .anthropicMessages, apiKey: "app",
+                models: [.init(id: "claude-opus-5-5", input: ["text", "image"], contextWindow: 200_000, maxTokens: 8192)]))
+            return ModelRef(provider: cloud, modelId: "claude-opus-5-5")
         case .mac:
             // The Mac's bridge speaks the OpenAI chat API and runs Claude Code with the person's own subscription.
             try? await models.unregister(mac)

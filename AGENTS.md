@@ -10,8 +10,8 @@ Don't reopen these or offer alternatives unless asked.
 
 - **iPhone only.** No Android, no Android fallback, no "fallback routes" of any kind in plans.
 - **On-device control** of other apps, the technique Pelican uses: the phone runs Apple's UI test automation on itself. `phone-use-refs/TouchSynthesis` documents it but has **no licence**: study it, never copy its code.
-- **Model:** Claude, as in Pelican: the phone talks straight to the person's own Claude (signed in with their Claude plan, or their API key, kept in the Keychain; `ios/App/AI.swift`), or to Claude Code on their Mac (`local/claude-code.mjs`). No server of ours in between, no key shipped in the app, no GLM, no automatic model fallbacks. Apple's model is not offered yet: Private Cloud Compute needs Apple's entitlement, and the on-device window (8k) is too small for screenshots.
-- **Local personal setup approved (17 Oct).** Run the test phone and Claude Code bridge with `node local/claude-code.mjs`. Claude Code and its subscription token stay on the Mac. Do not add hosted model execution or sandboxes.
+- **Model:** Claude Opus. By default the app uses Agent One's own Claude: the Cloudflare worker in `cloud/` holds our Anthropic key and answers only the genuine app (App Attest on every request), with a per-install and a total daily dollar cap; screenshots pass through and are never stored. Testers can switch to their own Claude (Claude plan sign-in or API key, kept in the Keychain; `ios/App/AI.swift`); development builds can also use Claude Code on the Mac (`local/claude-code.mjs`). No key shipped in the app, no GLM, no automatic model fallbacks. Apple's model is not offered yet: Private Cloud Compute needs Apple's entitlement, and the on-device window (8k) is too small for screenshots.
+- **Local personal setup approved (17 Oct).** Run the test phone and Claude Code bridge with `node local/claude-code.mjs`. Claude Code and its subscription token stay on the Mac; never put a Claude subscription behind the worker. Do not add sandboxes.
 - **The model sees a screenshot every step**, plus the numbered element list when the phone can read one (web pages, the accessibility tree, Vision text). Taps go by element number when listed. Keep the website on Cloudflare; ask before deploying changes. iOS builds use GitHub's Mac runners or Xcode on the pendrive (`/Volumes/SANDISK`).
 - **Never use Claude Haiku** for anything (model, tests, comparisons). Opus is the model.
 - **No Desert Ant models** (Desert-Ant-Labs/desert-ant-core) in the product.
@@ -41,7 +41,7 @@ ios/App/                the iPhone app: chat UI, PiDurableKit agent, in-app phon
 ios/AgentDriver/        UI-test runner: drives any app from the Mac through XCUITest
 ios/Widget, ios/Shared  the run's Live Activity
 local/                  Claude Code bridge, prompt/tools, test-phone build and demo page
-cloud/                  website hosting configuration only; no model credentials or inference
+cloud/                  Cloudflare worker: the website, and Claude for the app (App Attest, daily caps; key is a Wrangler secret)
 site/                   the website
 .github/workflows/      iOS build in CI
 ```

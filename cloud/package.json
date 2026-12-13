@@ -1,0 +1,12 @@
+{
+  "name": "agent-one-cloud",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@peculiar/x509": "3.1.0",
+    "reflect-metadata": "0.2.2"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  }
+}

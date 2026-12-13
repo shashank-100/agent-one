@@ -10,7 +10,7 @@ packages:
   # Finn Voorhees's durable agent runtime (CC0): Apple's on-device model / Private Cloud Compute as a provider.
   PiDurableKit:
     url: https://github.com/finnvoor/PiDurableKit
-    revision: 1305a72ffe5ea29a9f5e7d576a7cf9334189c1ef
+    revision: 4e1120bbdc7c5329a2f3c05a22bec4b9c9a076bb
 schemes:
   AgentOne:
     build:
@@ -37,6 +37,11 @@ targets:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
           - CFBundleURLSchemes: [agentone]
+        AgentOneCloudURL: $(AGENTONE_CLOUD_URL)
+    entitlements:
+      path: App/AgentOne.entitlements
+      properties:
+        com.apple.developer.devicecheck.appattest-environment: production
     dependencies:
       - package: PhoneUse
         product: PhoneUseCore
@@ -46,7 +51,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.agent1ai.app
         MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "3"
+        CURRENT_PROJECT_VERSION: "4"
+        AGENTONE_CLOUD_URL: https://agent-one-phone.shashank-telkhade.workers.dev
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Agent One
@@ -80,7 +86,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.agent1ai.app.widget
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "3"
+        CURRENT_PROJECT_VERSION: "4"
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic

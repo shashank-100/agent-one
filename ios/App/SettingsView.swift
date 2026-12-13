@@ -9,7 +9,7 @@ enum Bridge {
 }
 
 struct SettingsView: View {
-    @AppStorage(AI.sourceKey) private var source = AI.Source.claude.rawValue
+    @AppStorage(AI.sourceKey) private var source = AI.Source.agentone.rawValue
     @AppStorage(Bridge.key) private var address = Bridge.fallback.absoluteString
     @State private var connected = false
     @State private var apiKey = ""
@@ -19,14 +19,21 @@ struct SettingsView: View {
         Form {
             Section {
                 Picker("AI", selection: $source) {
-                    Text("Claude").tag(AI.Source.claude.rawValue)
+                    Text("Agent One").tag(AI.Source.agentone.rawValue)
+                    Text("Your own Claude").tag(AI.Source.claude.rawValue)
+                    #if DEBUG
                     Text("Claude Code on your Mac").tag(AI.Source.mac.rawValue)
+                    #endif
                 }
             } footer: {
-                Text("Your messages go straight to the AI you choose. Agent One has no server of its own.")
+                Text(source == AI.Source.agentone.rawValue
+                     ? "Claude Opus, free with a daily limit. Screenshots pass through Agent One's server to Anthropic and are never stored."
+                     : "Your messages go straight to the AI you choose.")
             }
 
-            if source == AI.Source.claude.rawValue {
+            if source == AI.Source.agentone.rawValue {
+                EmptyView()
+            } else if source == AI.Source.claude.rawValue {
                 Section("Claude") {
                     if connected {
                         Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
