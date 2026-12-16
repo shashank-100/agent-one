@@ -16,6 +16,7 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Install", "Budget"] }],
   // Secrets, set with `wrangler secret put`: ANTHROPIC_API_KEY, and DEV_TOKEN for simulator builds (no App Attest).
+  // Owner only: CLAUDE_CODE_OAUTH_TOKEN (the owner's Claude plan) and OWNER_KEY, which unlocks it from the owner's app.
   "vars": {
     "APP_ID": "B5N625SZK6.com.agent1ai.app",
     "APP_ATTEST_ENV": "production",

@@ -14,6 +14,8 @@ struct SettingsView: View {
     @State private var connected = false
     @State private var apiKey = ""
     @State private var message: String?
+    @State private var ownerKey = ""
+    @State private var hasOwnerKey = AgentOneCloud.Owner.key != nil
 
     var body: some View {
         Form {
@@ -32,7 +34,21 @@ struct SettingsView: View {
             }
 
             if source == AI.Source.agentone.rawValue {
-                EmptyView()
+                Section("Owner") {
+                    if hasOwnerKey {
+                        Label("Using your own Claude plan", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Button("Remove owner key", role: .destructive) { AgentOneCloud.Owner.set(nil); hasOwnerKey = false }
+                    } else {
+                        SecureField("Owner key", text: $ownerKey)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        Button("Save owner key") {
+                            AgentOneCloud.Owner.set(ownerKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                            ownerKey = ""; hasOwnerKey = AgentOneCloud.Owner.key != nil
+                        }.disabled(ownerKey.isEmpty)
+                    }
+                    Text("Only for the person who runs Agent One's server: their key makes this iPhone use their Claude plan. Everyone else leaves this empty.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             } else if source == AI.Source.claude.rawValue {
                 Section("Claude") {
                     if connected {

@@ -1,5 +1,6 @@
 import CryptoKit
 import DeviceCheck
+import Security
 import Foundation
 
 /// Agent One's own Claude: a Cloudflare worker (`cloud/`) that holds our Anthropic key and answers only this app. Every
@@ -14,6 +15,41 @@ enum AgentOneCloud {
         return configuration
     }()
 
+    /// Whether this install can sign requests: the owner key, App Attest on a real iPhone, or the dev token in
+    /// development builds.
+    static var canSign: Bool {
+        if Owner.key != nil { return true }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["AGENTONE_DEV_TOKEN"] != nil { return true }
+        #endif
+        return DCAppAttestService.shared.isSupported
+    }
+
+    /// The owner's key, kept in the Keychain: it unlocks the owner's own Claude plan on the worker, with no App Attest
+    /// and no daily cap. Only the owner has it; nobody else's install ever sends it.
+    enum Owner {
+        nonisolated(unsafe) private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                                   kSecAttrService as String: "com.agent1ai.app.owner",
+                                                   kSecAttrAccount as String: "owner"]
+
+        static var key: String? {
+            #if DEBUG
+            if let key = ProcessInfo.processInfo.environment["AGENTONE_OWNER_KEY"] { return key }
+            #endif
+            var item: CFTypeRef?
+            guard SecItemCopyMatching(query.merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &item) == errSecSuccess,
+                  let data = item as? Data else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+
+        static func set(_ key: String?) {
+            SecItemDelete(query as CFDictionary)
+            guard let key, !key.isEmpty else { return }
+            SecItemAdd(query.merging([kSecValueData as String: Data(key.utf8),
+                                      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 } as CFDictionary, nil)
+        }
+    }
+
     struct Unverified: LocalizedError {
         var errorDescription: String? { "This iPhone could not verify Agent One with Apple, so the free Claude is off. Add your own Claude in Settings." }
     }
@@ -24,6 +60,7 @@ enum AgentOneCloud {
         private let keyIdKey = "agentone.attestKey"
 
         func headers(for body: Data) async throws -> [String: String] {
+            if let owner = Owner.key { return ["x-agentone-owner": owner] }
             #if DEBUG
             // The simulator has no App Attest; development builds pass the worker's DEV_TOKEN in the launch environment.
             if let dev = ProcessInfo.processInfo.environment["AGENTONE_DEV_TOKEN"] { return ["x-agentone-dev": dev] }

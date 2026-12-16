@@ -77,13 +77,28 @@ actor PhoneAgent {
             let context = restored == nil && !history.isEmpty ? "Previous messages in this chat, for context:\n\(history)\n\n" : ""
             let opening = ContentBlock.text("\(context)Task: \(task)\n\n\(Self.sizeLine(shot))\(list)")
             let submission = try await conversation.submit([opening, .image(ImageContent(data: shot.jpeg, mimeType: "image/jpeg"))])
-            _ = try await submission.wait()
+            let record = try await submission.wait()
+            if ending == nil, let reason = try await Self.failure(of: record, in: conversation) { return .failed(reason) }
         } catch is CancellationError {
             return .stopped
         } catch {
             return ending ?? .failed("The run stopped: \(error.localizedDescription)")
         }
         return ending ?? .failed("The model stopped without finishing.")
+    }
+
+    /// Why a run ended without an answer: the model request failed (no connection, the worker refused, Claude errored)
+    /// or the input went unanswered. Nil when the model answered normally.
+    private static func failure(of record: SubmissionRecord, in conversation: Conversation) async throws -> String? {
+        switch record.status {
+        case .unanswered(_, let reason, let detail):
+            if case .string(let text)? = detail { return "Claude couldn't answer: \(text)" }
+            return "The run stopped (\(reason))."
+        case .done(_, let answer?):
+            guard let message = try await conversation.entry(answer)?.assistantMessage, message.stopReason == .error else { return nil }
+            return "Claude couldn't answer: \(message.errorMessage ?? "unknown error")"
+        default: return nil
+        }
     }
 
     /// Adds the person's message to the running task; the model reads it before its next step.

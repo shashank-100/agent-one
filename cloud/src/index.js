@@ -90,8 +90,43 @@ async function streamedUsage(stream) {
   return usage;
 }
 
+/// Constant-time string comparison, so the owner key cannot be guessed from response timing.
+function same(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/// The owner's own install: their Claude plan (CLAUDE_CODE_OAUTH_TOKEN), unlocked by OWNER_KEY, which only the owner
+/// pastes into their app. Never anyone else's requests, like agentinstance's single-user deployment.
+async function ownerMessages(body, request, env) {
+  if (!env.CLAUDE_CODE_OAUTH_TOKEN) return fail(503, "The owner's Claude plan is not set up on this worker.");
+  let json;
+  try { json = JSON.parse(new TextDecoder().decode(body)); } catch { return fail(400, "body must be JSON"); }
+  json.model = env.MODEL;
+  json.max_tokens = Math.min(Number(json.max_tokens) || 4096, 8192);
+  // A Claude plan token is accepted only for requests that open with Claude Code's identity line.
+  const identity = { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." };
+  json.system = [identity, ...(typeof json.system === "string" ? [{ type: "text", text: json.system }] : json.system ?? [])];
+  const beta = ["oauth-2025-04-20", request.headers.get("anthropic-beta")].filter(Boolean).join(",");
+  const upstream = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${env.CLAUDE_CODE_OAUTH_TOKEN}`,
+      "anthropic-version": request.headers.get("anthropic-version") ?? "2023-06-01",
+      "anthropic-beta": beta,
+    },
+    body: JSON.stringify(json),
+  });
+  if (!upstream.ok) console.log(`anthropic (owner) ${upstream.status}`);
+  return new Response(upstream.body, { status: upstream.status, headers: { "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" } });
+}
+
 async function messages(request, env, ctx) {
   const body = new Uint8Array(await request.arrayBuffer());
+  if (same(request.headers.get("x-agentone-owner"), env.OWNER_KEY)) return ownerMessages(body, request, env);
   const keyId = request.headers.get("x-agentone-key");
   const assertion = request.headers.get("x-agentone-assertion");
   let install;

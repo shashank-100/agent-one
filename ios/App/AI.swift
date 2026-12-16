@@ -27,6 +27,7 @@ enum AI {
         switch source {
         case .agentone:
             // The worker fixes the model and holds the key; the app's own signature is what lets it in.
+            guard AgentOneCloud.canSign else { throw AgentOneCloud.Unverified() }
             try? await models.unregister(cloud)
             try await models.register(CustomProvider(
                 id: cloud, name: "Agent One", baseURL: AgentOneCloud.url, api: .anthropicMessages, apiKey: "app",
