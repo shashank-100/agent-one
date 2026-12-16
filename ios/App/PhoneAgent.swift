@@ -152,14 +152,8 @@ actor PhoneAgent {
     private struct FinishArgs: Decodable, Sendable { var success: Bool; var answer: String }
     private struct ReasonArgs: Decodable, Sendable { var reason: String }
 
-    /// Opens shortcuts://run-shortcut, the public way for an app to run a shortcut; iOS then shows the Shortcuts app.
-    @MainActor private static func runShortcut(_ name: String) async throws {
-        var url = URLComponents(string: "shortcuts://run-shortcut")!
-        url.queryItems = [URLQueryItem(name: "name", value: name)]
-        guard let link = url.url, await UIApplication.shared.open(link) else {
-            throw PhoneAgentError("Shortcuts could not be opened to run \"\(name)\".")
-        }
-    }
+    /// The output a run_shortcut step got back, read after the step to tell the model.
+    private final class ShortcutOutput: @unchecked Sendable { var text = "" }
 
     /// Reads the screen every half second until `text` shows up, then returns the screen like any action does.
     private func waitFor(_ text: String, seconds: Int) async throws -> ToolResult {
@@ -239,11 +233,19 @@ actor PhoneAgent {
             Tool("press_enter", description: "Press the Return / Search key.") { _ in try await self.act("press_enter") { try await $0.pressEnter() } }
             Tool("open_app", description: "Open an installed app by its name.", parameters: .object(["name": .string("The app's name")])) { (a: AppArgs, _) in
                 try await self.act("open_app \"\(a.name)\"") { device in
-                    if try await !device.openApp(named: a.name) { throw PhoneAgentError("No installed app matches \"\(a.name)\".") }
+                    if try await !device.openApp(named: a.name) {
+                        if device is WebBrowserDevice {
+                            throw PhoneAgentError("This chat works in Agent One's built-in browser: it opens websites, not iPhone apps or settings (it can still run a shortcut the user named). If the task needs \(a.name), finish and tell the user it can't be done here.")
+                        }
+                        throw PhoneAgentError("No installed app matches \"\(a.name)\".")
+                    }
                 }
             }
-            Tool("run_shortcut", description: "Run one of the user's Shortcuts by its exact name (as in the Shortcuts app). Faster than doing the same steps by hand; the result shows on the next screen.", parameters: .object(["name": .string("The shortcut's name")])) { (a: AppArgs, _) in
-                try await self.act("run_shortcut \"\(a.name)\"") { _ in try await Self.runShortcut(a.name) }
+            Tool("run_shortcut", description: "Run a shortcut from the user's Shortcuts app, only one the user named in their request (never guess a name: there is no list of their shortcuts). The app returns here afterwards with the result.", parameters: .object(["name": .string("The shortcut's name")])) { (a: AppArgs, _) in
+                let output = ShortcutOutput()
+                return try await self.act("run_shortcut \"\(a.name)\"", outcome: { output.text.isEmpty ? nil : "The shortcut's output: \(output.text)" }) { _ in
+                    output.text = try await ShortcutCallback.run(a.name)
+                }
             }
             Tool("maps_search", description: "Find places with Apple Maps (restaurants, shops, addresses), answered directly without opening the Maps app. Give near to search around a place.", parameters: .object([
                 "query": .string("What to look for, e.g. \"pharmacy\" or \"Blue Tokai coffee\""), "near": .string("A place or address to search around").optional,
@@ -320,13 +322,16 @@ actor PhoneAgent {
     }
 
     /// Performs one action, then returns the next screenshot so the model sees the result.
-    private func act(_ label: String, _ action: @Sendable (any DeviceController) async throws -> Void) async throws -> ToolResult {
+    private func act(_ label: String, outcome: (() -> String?)? = nil, _ action: @Sendable (any DeviceController) async throws -> Void) async throws -> ToolResult {
         steps += 1
         if steps > 40 { ending = .failed("Stopped at the step limit."); return ToolResult.text("Step limit reached.").terminating() }
         var note = "Done."
         var isError = false
         let t0 = Date()
-        do { try await action(device) } catch { note = "That did not work: \(error.localizedDescription)"; isError = true }
+        do {
+            try await action(device)
+            if let extra = outcome?() { note += " \(extra)" }
+        } catch { note = "That did not work: \(error.localizedDescription)"; isError = true }
         let t1 = Date()
         let (shot, list) = try await observe()
         print(String(format: "AGENT_STEP %d [%.0fs] %@ (act %.1fs, observe %.1fs)", steps, Date().timeIntervalSince(started), label, t1.timeIntervalSince(t0), Date().timeIntervalSince(t1)))

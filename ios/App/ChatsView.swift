@@ -392,7 +392,7 @@ struct ChatsHome: View {
         .fullScreenCover(isPresented: Binding(get: { workspace.approval != nil }, set: { if !$0 && workspace.approval != nil { workspace.answer(false) } })) {
             ApprovalCard(text: workspace.approval?.text ?? "", picture: workspace.approvalPicture) { workspace.answer($0) }
         }
-        .onOpenURL { if $0 == RunLinks.stop { workspace.stop() } }
+        .onOpenURL { if $0 == RunLinks.stop { workspace.stop() } else { ShortcutCallback.handle($0) } }
         .task {
             guard !launched else { return }; launched = true
             await workspace.refresh()
